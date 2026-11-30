@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test:billing": "node --test tests/billing.test.mjs"
   },
   "dependencies": {
     "@paper-design/shaders-react": "^0.0.76",
@@ -22,11 +23,13 @@
     "react-dom": "^19.2.4",
     "react-hook-form": "^7.51.5",
     "resend": "^3.2.0",
+    "stripe": "23.2.0",
     "tailwind-merge": "^2.3.0",
     "topojson-client": "^3.1.0",
     "us-atlas": "^3.0.1"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.1",
     "@types/d3-geo": "^3.1.0",
     "@types/node": "^20",
     "@types/react": "^19.2.17",

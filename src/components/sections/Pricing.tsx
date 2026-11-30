@@ -1,5 +1,7 @@
 'use client'
 
+import { CARE_PLANS } from '@/lib/care-plans'
+
 import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { Check } from 'lucide-react'
@@ -65,14 +67,13 @@ const tiers = [
   },
 ]
 
-// Annual = 10x the monthly rate, i.e. two months free. Kept as explicit
-// numbers rather than computed at render so the discount can be tuned per plan.
+// Display the same monthly and annual prices used by Stripe checkout.
 const monthlyPlans = [
   {
     name: 'Basic',
-    price: '$30',
-    annual: '$300',
-    monthlyNum: 30,
+    price: `$${CARE_PLANS.basic.month / 100}`,
+    annual: `$${(CARE_PLANS.basic.year / 100).toLocaleString('en-US')}`,
+    monthlyNum: CARE_PLANS.basic.month / 100,
     blurb: 'Essential care for a simple website that is already live.',
     features: [
       'Website monitoring',
@@ -85,9 +86,9 @@ const monthlyPlans = [
   },
   {
     name: 'Pro',
-    price: '$79',
-    annual: '$790',
-    monthlyNum: 79,
+    price: `$${CARE_PLANS.pro.month / 100}`,
+    annual: `$${(CARE_PLANS.pro.year / 100).toLocaleString('en-US')}`,
+    monthlyNum: CARE_PLANS.pro.month / 100,
     blurb: 'Ongoing improvements and faster support for a growing business.',
     features: [
       'Everything in Basic',
@@ -100,9 +101,9 @@ const monthlyPlans = [
   },
   {
     name: 'Ultra',
-    price: '$149',
-    annual: '$1,490',
-    monthlyNum: 149,
+    price: `$${CARE_PLANS.ultra.month / 100}`,
+    annual: `$${(CARE_PLANS.ultra.year / 100).toLocaleString('en-US')}`,
+    monthlyNum: CARE_PLANS.ultra.month / 100,
     blurb: 'Hands-on optimization for websites with active lead generation.',
     features: [
       'Everything in Pro',

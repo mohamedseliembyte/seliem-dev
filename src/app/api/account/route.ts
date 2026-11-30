@@ -80,7 +80,18 @@ export async function GET(req: NextRequest) {
     invoices = invs ?? []
   }
 
+  let subscriptions: unknown[] = []
+  const billingEnabled = Boolean(process.env.STRIPE_SECRET_KEY)
+  if (billingEnabled && leadIds.length > 0) {
+    const { data: care, error: careError } = await supabase.from('care_subscriptions')
+      .select('id, lead_id, plan, interval, status, stripe_customer_id, current_period_end, cancel_at_period_end')
+      .in('lead_id', leadIds).order('created_at', { ascending: false })
+    if (careError) return NextResponse.json({ error: 'Billing is temporarily unavailable.' }, { status: 503 })
+    subscriptions = care ?? []
+  }
   return NextResponse.json({
+    billingEnabled,
+    subscriptions,
     user: { email, name: userData.user.user_metadata?.full_name ?? userData.user.user_metadata?.name ?? '', picture: userData.user.user_metadata?.avatar_url ?? userData.user.user_metadata?.picture ?? '' },
     leads: leads ?? [],
     conversations,

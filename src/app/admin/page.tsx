@@ -1,5 +1,6 @@
 'use client'
 
+import CarePlansAdmin from '@/components/billing/CarePlansAdmin'
 import Image from 'next/image'
 import Link from 'next/link'
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -113,8 +114,6 @@ type Invoice = {
   paid_at: string | null
 }
 
-// Your PayPal.Me handle (set NEXT_PUBLIC_PAYPAL_HANDLE in env)
-const PAYPAL_HANDLE = process.env.NEXT_PUBLIC_PAYPAL_HANDLE || ''
 
 const GOLD = '#c9a84c'
 const STATUSES = ['new', 'contacted', 'qualified', 'won', 'lost'] as const
@@ -125,8 +124,18 @@ const STATUS_COLORS: Record<string, { bg: string; text: string }> = {
   won:       { bg: '#1a2a1a', text: '#4d4' },
   lost:      { bg: '#2a1414', text: '#d66' },
 }
-// Project options track the service catalogue, so adding a service adds an
-// option here automatically. "Other" falls back to free text for one-offs.
+type ScopeSuggestion = { project: string; scope: string; priceLow: number; priceHigh: number; questions: string[] }
+type AgreementDraft = {
+  scope: string
+  price: string
+  suggestion?: ScopeSuggestion
+  message: string
+  copied: boolean
+  error: string
+}
+const EMPTY_AGREEMENT_DRAFT: AgreementDraft = { scope: '', price: '', message: '', copied: false, error: '' }
+
+// Project options follow the service catalogue. Other keeps a separate custom label.
 const HELP_ME = '🤖 Help me figure it out…'
 const PROJECT_OPTIONS = [
   HELP_ME,
@@ -166,12 +175,14 @@ export default function AdminPage() {
   const [showAddClient, setShowAddClient] = useState(false)
   const [newClient, setNewClient] = useState({ name: '', email: '', phone: '', business_name: '', project_name: '' })
   const [addError, setAddError] = useState('')
+  const [projectOption, setProjectOption] = useState('')
+  const [acceptedScope, setAcceptedScope] = useState<ScopeSuggestion | null>(null)
   // Scope helper: describe the job in plain words, get a project label, a
   // contract-ready scope and a price range back. Suggestions only — nothing is
   // saved until the fields are accepted.
   const [helpText, setHelpText] = useState('')
   const [helpBusy, setHelpBusy] = useState(false)
-  const [helpResult, setHelpResult] = useState<{ project: string; scope: string; priceLow: number; priceHigh: number; questions: string[] } | null>(null)
+  const [helpResult, setHelpResult] = useState<ScopeSuggestion | null>(null)
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
   const [datePreset, setDatePreset] = useState<DateRangePreset>('all')
@@ -279,13 +290,25 @@ export default function AdminPage() {
       const res = await fetch('/api/admin/leads', {
         method: 'POST',
         headers: { Authorization: `Bearer ${session.access_token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(newClient),
+        body: JSON.stringify({ ...newClient, project_name: newClient.project_name.trim() }),
       })
       const payload = await res.json()
       if (!res.ok) setAddError(payload.error || 'Could not add the client.')
       else {
         setLeads((prev) => [payload.lead as Lead, ...prev])
+        if (acceptedScope) {
+          updateAgreementDraft(payload.lead.id, {
+            scope: acceptedScope.scope,
+            price: acceptedScope.priceLow > 0 ? String(acceptedScope.priceLow) : '',
+            suggestion: acceptedScope,
+          })
+        }
         setSelected(payload.lead as Lead)
+        setTab('details')
+        setProjectOption('')
+        setAcceptedScope(null)
+        setHelpResult(null)
+        setHelpText('')
         setShowAddClient(false)
         setNewClient({ name: '', email: '', phone: '', business_name: '', project_name: '' })
       }
@@ -330,22 +353,27 @@ export default function AdminPage() {
     } catch { /* ignore */ }
   }
 
-  const payLink = (amount: number) => PAYPAL_HANDLE ? `https://paypal.me/${PAYPAL_HANDLE}/${amount}` : ''
 
   // ── Agreements ───────────────────────────────────────────────────────────
   const getLeadAgreements = (leadId: string) => agreements.filter((a) => a.lead_id === leadId)
-  const [agScope, setAgScope] = useState('')
-  const [agPrice, setAgPrice] = useState('')
+  const [agreementDrafts, setAgreementDrafts] = useState<Record<string, AgreementDraft>>({})
+  const draft = (selected && agreementDrafts[selected.id]) || EMPTY_AGREEMENT_DRAFT
+  const agScope = draft.scope
+  const agPrice = draft.price
   const [agBusy, setAgBusy] = useState(false)
   const [viewAg, setViewAg] = useState<string | null>(null)
-  // Built the moment an agreement exists, so the next step — actually sending
-  // it — is a copy and a paste rather than writing the message from scratch.
-  const [sendMsg, setSendMsg] = useState('')
-  const [sendCopied, setSendCopied] = useState(false)
+
+  function updateAgreementDraft(leadId: string, updates: Partial<AgreementDraft>) {
+    setAgreementDrafts((previous) => ({
+      ...previous,
+      [leadId]: { ...(previous[leadId] || EMPTY_AGREEMENT_DRAFT), ...updates },
+    }))
+  }
 
   const createAgreement = async (leadId: string) => {
-    if (!session || !agScope.trim() || !Number(agPrice) || agBusy) return
+    if (!session || !agScope.trim() || !(Number(agPrice) > 0) || agBusy) return
     setAgBusy(true)
+    updateAgreementDraft(leadId, { error: '' })
     try {
       const res = await fetch('/api/admin/agreements', {
         method: 'POST',
@@ -353,25 +381,29 @@ export default function AdminPage() {
         body: JSON.stringify({ lead_id: leadId, scope: agScope.trim(), price: Number(agPrice) }),
       })
       const data = await res.json()
-      if (data.agreement) {
-        setAgreements((a) => [data.agreement, ...a])
-        const lead = leads.find((l) => l.id === leadId)
-        const price = Number(agPrice)
-        const half = Math.round(price / 2)
-        setSendMsg(
-          `Hi ${(lead?.name || 'there').split(' ')[0]},\n\n` +
-          `Here's the agreement for ${lead?.project_name || 'your project'}.\n\n` +
-          `What we're doing:\n${agScope.trim()}\n\n` +
-          `Price: $${price.toLocaleString()} total — $${half.toLocaleString()} to start, ` +
-          `the rest before it goes live.\n\n` +
-          `Review and sign here: https://seliem.dev/account\n\n` +
-          `Any questions, just reply.\n— Mohamed`,
-        )
-        setSendCopied(false)
-        setAgScope(''); setAgPrice('')
+      if (!res.ok || !data.agreement) {
+        updateAgreementDraft(leadId, { error: data.error || 'Could not create the agreement. Please try again.' })
+        return
       }
-    } catch { /* ignore */ }
-    setAgBusy(false)
+      setAgreements((a) => [data.agreement, ...a])
+      const lead = leads.find((l) => l.id === leadId)
+      const price = Number(agPrice)
+      const half = Math.round(price * 50) / 100
+      const message = (
+        `Hi ${(lead?.name || 'there').split(' ')[0]},\n\n` +
+        `Here's the agreement for ${lead?.project_name || 'your project'}.\n\n` +
+        `What we're doing:\n${agScope.trim()}\n\n` +
+        `Price: $${price.toLocaleString()} total — $${half.toLocaleString()} to start, ` +
+        `the rest before it goes live.\n\n` +
+        `Review and sign here: https://seliem.dev/account\n\n` +
+        `Any questions, just reply.\n— Mohamed`
+      )
+      updateAgreementDraft(leadId, { scope: '', price: '', suggestion: undefined, message, copied: false })
+    } catch {
+      updateAgreementDraft(leadId, { error: 'Could not create the agreement. Please try again.' })
+    } finally {
+      setAgBusy(false)
+    }
   }
 
   // ── Invoices ───────────────────────────────────────────────────────────────
@@ -1134,8 +1166,8 @@ export default function AdminPage() {
                         </div>
                       </div>
                       <div style={{ display: 'flex', gap: 6 }}>
-                        {payLink(p.amount) && (
-                          <button onClick={() => navigator.clipboard?.writeText(payLink(p.amount))} title="Copy PayPal link" style={{ ...s.actionBtn, padding: '6px 10px', fontSize: 12, cursor: 'pointer' }}>🔗 Copy link</button>
+                        {p.status === 'pending' && (
+                          <button onClick={() => navigator.clipboard?.writeText('https://seliem.dev/account')} title="Copy client account link" style={{ ...s.actionBtn, padding: '6px 10px', fontSize: 12, cursor: 'pointer' }}>🔗 Copy link</button>
                         )}
                         {p.status !== 'paid'
                           ? <button onClick={() => setPaymentStatus(p.id, 'paid')} style={{ ...s.actionBtn, padding: '6px 10px', fontSize: 12, cursor: 'pointer', background: '#1a2a1a', color: '#4d4', border: '1px solid #2a4a2a' }}>✓ Mark paid</button>
@@ -1150,8 +1182,10 @@ export default function AdminPage() {
                     <input value={payAmount} onChange={(e) => setPayAmount(e.target.value)} placeholder="$" type="number" style={{ width: 80, padding: '8px 10px', background: '#0a0a0a', border: '1px solid #222', borderRadius: 8, color: '#eee', fontSize: 13 }} />
                     <button onClick={() => createPayment(selected.id)} disabled={!payDesc.trim() || !Number(payAmount)} style={{ ...s.actionBtn, background: GOLD, color: '#000', border: 'none', padding: '8px 14px', fontSize: 13, cursor: 'pointer', opacity: (!payDesc.trim() || !Number(payAmount)) ? 0.4 : 1 }}>Request</button>
                   </div>
-                  {!PAYPAL_HANDLE && <p style={{ color: '#a66', fontSize: 11, marginTop: 6 }}>⚠️ Set your PayPal.Me handle to generate pay links.</p>}
+                  <p style={{ color: '#888', fontSize: 11, marginTop: 6 }}>Clients pay from their account. Stripe payments update automatically after confirmation.</p>
                 </div>
+
+                <CarePlansAdmin key={selected.id} leadId={selected.id} token={session.access_token} />
 
                 {/* ── Agreements ── */}
                 <div style={{ marginTop: 28, paddingTop: 20, borderTop: '1px solid #222' }}>
@@ -1181,32 +1215,54 @@ export default function AdminPage() {
                   ))}
 
                   <div style={{ marginTop: 10 }}>
-                    <textarea value={agScope} onChange={(e) => setAgScope(e.target.value)} placeholder="Agreed scope (e.g. Custom barbershop website with online booking + domain setup)" rows={2} style={{ ...s.notesInput, marginTop: 0 }} />
+                    {draft.suggestion && (
+                      <div style={{ color: '#c8a86a', fontSize: 12, lineHeight: 1.5, marginBottom: 8 }}>
+                        <p>Sage suggested ${draft.suggestion.priceLow.toLocaleString()} – ${draft.suggestion.priceHigh.toLocaleString()}. The lower end is filled in below. Review the scope and total before generating.</p>
+                        {draft.suggestion.questions.length > 0 && (
+                          <>
+                            <strong>Confirm before quoting</strong>
+                            <ul>{draft.suggestion.questions.map((question, index) => <li key={index}>{question}</li>)}</ul>
+                          </>
+                        )}
+                      </div>
+                    )}
+                    <textarea aria-label="Agreement scope" value={agScope} onChange={(e) => updateAgreementDraft(selected.id, { scope: e.target.value })} placeholder="Agreed scope (e.g. Custom barbershop website with online booking + domain setup)" rows={2} style={{ ...s.notesInput, marginTop: 0 }} />
                     <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                      <input value={agPrice} onChange={(e) => setAgPrice(e.target.value)} type="number" placeholder="Total $" style={{ width: 100, padding: '8px 10px', background: '#0a0a0a', border: '1px solid #222', borderRadius: 8, color: '#eee', fontSize: 13 }} />
-                      <button onClick={() => createAgreement(selected.id)} disabled={agBusy || !agScope.trim() || !Number(agPrice)} style={{ ...s.actionBtn, flex: 1, background: GOLD, color: '#000', border: 'none', cursor: 'pointer', opacity: (agBusy || !agScope.trim() || !Number(agPrice)) ? 0.4 : 1 }}>
+                      <input aria-label="Agreement total" min="0.01" step="0.01" value={agPrice} onChange={(e) => updateAgreementDraft(selected.id, { price: e.target.value })} type="number" placeholder="Total $" style={{ width: 100, padding: '8px 10px', background: '#0a0a0a', border: '1px solid #222', borderRadius: 8, color: '#eee', fontSize: 13 }} />
+                      <button onClick={() => createAgreement(selected.id)} disabled={agBusy || !agScope.trim() || !(Number(agPrice) > 0)} style={{ ...s.actionBtn, flex: 1, background: GOLD, color: '#000', border: 'none', cursor: 'pointer', opacity: (agBusy || !agScope.trim() || !(Number(agPrice) > 0)) ? 0.4 : 1 }}>
                         {agBusy ? 'Generating…' : '✨ Generate & send agreement'}
                       </button>
                     </div>
                     <p style={{ color: '#666', fontSize: 11, marginTop: 6 }}>The AI drafts a professional agreement; the client signs it on their account.</p>
 
-                    {sendMsg && (
+                    {draft.error && <p role="alert" style={{ color: '#f88', fontSize: 12 }}>{draft.error}</p>}
+                    {draft.message && (
                       <div style={{ marginTop: 14, padding: 14, borderRadius: 12, border: '1px solid rgba(201,168,76,0.35)', background: 'rgba(201,168,76,0.06)' }}>
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 8 }}>
                           <strong style={{ fontSize: 13, color: GOLD }}>Send this to them</strong>
                           <div style={{ display: 'flex', gap: 8 }}>
                             <button
-                              onClick={() => { navigator.clipboard.writeText(sendMsg); setSendCopied(true); setTimeout(() => setSendCopied(false), 1500) }}
+                              onClick={async () => {
+                                const leadId = selected.id
+                                try {
+                                  await navigator.clipboard.writeText(draft.message)
+                                  updateAgreementDraft(leadId, { copied: true, error: '' })
+                                  setTimeout(() => updateAgreementDraft(leadId, { copied: false }), 1500)
+                                } catch {
+                                  updateAgreementDraft(leadId, { error: 'Could not copy. Select the message and copy it manually.' })
+                                }
+                              }}
                               style={{ ...s.actionBtn, background: GOLD, color: '#000', border: 'none', cursor: 'pointer', padding: '6px 12px', fontSize: 12 }}
                             >
-                              {sendCopied ? '✓ Copied' : 'Copy'}
+                              {draft.copied ? '✓ Copied' : 'Copy'}
                             </button>
-                            <button onClick={() => setSendMsg('')} style={{ ...s.signOutBtn, padding: '6px 10px', fontSize: 12 }}>Dismiss</button>
+                            <button onClick={() => updateAgreementDraft(selected.id, { message: '', copied: false })} style={{ ...s.signOutBtn, padding: '6px 10px', fontSize: 12 }}>Dismiss</button>
                           </div>
                         </div>
                         <textarea
-                          value={sendMsg}
-                          onChange={(e) => setSendMsg(e.target.value)}
+                          aria-label="Agreement message"
+                          value={draft.message}
+                          onChange={(e) => updateAgreementDraft(selected.id, { message: e.target.value, copied: false })}
                           rows={11}
                           style={{ width: '100%', boxSizing: 'border-box', background: '#0d0d0d', color: '#ddd', border: '1px solid #2a2a2a', borderRadius: 10, padding: 12, fontSize: 13, lineHeight: 1.55, resize: 'vertical' }}
                         />
@@ -1364,8 +1420,15 @@ export default function AdminPage() {
             <div style={{ marginBottom: 12 }}>
               <div style={s.fieldLabel}>Project</div>
               <select
-                value={PROJECT_OPTIONS.includes(newClient.project_name) || newClient.project_name === '' ? newClient.project_name : 'Other'}
-                onChange={(e) => setNewClient({ ...newClient, project_name: e.target.value === 'Other' ? '' : e.target.value })}
+                aria-label="Project"
+                value={projectOption}
+                onChange={(e) => {
+                  const option = e.target.value
+                  setProjectOption(option)
+                  setNewClient({ ...newClient, project_name: option === 'Other' || option === HELP_ME ? '' : option })
+                  setAcceptedScope(null)
+                  setHelpResult(null)
+                }}
                 style={{ width: '100%', boxSizing: 'border-box', marginTop: 5, padding: '10px 12px', background: '#0d0d0d', color: '#eee', border: '1px solid #2a2a2a', borderRadius: 10, fontSize: 14, cursor: 'pointer' }}
               >
                 <option value="">Select a project…</option>
@@ -1373,7 +1436,7 @@ export default function AdminPage() {
                   <option key={option} value={option} style={{ background: '#141414' }}>{option}</option>
                 ))}
               </select>
-              {newClient.project_name === HELP_ME && (
+              {projectOption === HELP_ME && (
                 <div style={{ marginTop: 10, padding: 12, borderRadius: 10, border: '1px solid rgba(201,168,76,0.3)', background: 'rgba(201,168,76,0.05)' }}>
                   <div style={s.fieldLabel}>Describe it in your own words</div>
                   <textarea
@@ -1405,7 +1468,13 @@ export default function AdminPage() {
                         </div>
                       )}
                       <button
-                        onClick={() => { setNewClient({ ...newClient, project_name: helpResult.project }); setHelpResult(null); setHelpText('') }}
+                        onClick={() => {
+                          setNewClient({ ...newClient, project_name: helpResult.project })
+                          setProjectOption(PROJECT_OPTIONS.includes(helpResult.project) ? helpResult.project : 'Other')
+                          setAcceptedScope(helpResult)
+                          setHelpResult(null)
+                          setHelpText('')
+                        }}
                         style={{ ...s.actionBtn, marginTop: 10, cursor: 'pointer' }}
                       >
                         Use “{helpResult.project}”
@@ -1414,11 +1483,12 @@ export default function AdminPage() {
                   )}
                 </div>
               )}
-              {newClient.project_name !== '' && newClient.project_name !== HELP_ME && !PROJECT_OPTIONS.includes(newClient.project_name) && (
+              {projectOption === 'Other' && (
                 <input
                   autoFocus
                   value={newClient.project_name}
                   onChange={(e) => setNewClient({ ...newClient, project_name: e.target.value })}
+                  aria-label="Custom project"
                   placeholder="Describe the project"
                   style={{ width: '100%', boxSizing: 'border-box', marginTop: 8, padding: '10px 12px', background: '#0d0d0d', color: '#eee', border: '1px solid #2a2a2a', borderRadius: 10, fontSize: 14 }}
                 />
@@ -1428,7 +1498,7 @@ export default function AdminPage() {
             <div style={{ display: 'flex', gap: 10, marginTop: 18 }}>
               <button
                 onClick={addClient}
-                disabled={saving || newClient.name.trim().length < 2 || !newClient.email.trim() || newClient.project_name === HELP_ME}
+                disabled={saving || newClient.name.trim().length < 2 || !newClient.email.trim() || projectOption === HELP_ME || (projectOption === 'Other' && !newClient.project_name.trim())}
                 style={{ ...s.googleBtn, width: 'auto', flex: 1, opacity: saving || newClient.name.trim().length < 2 || !newClient.email.trim() ? 0.5 : 1 }}
               >
                 {saving ? 'Adding…' : 'Add client'}
