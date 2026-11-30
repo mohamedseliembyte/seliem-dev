@@ -73,6 +73,12 @@ Reminder emails direct Stripe clients to their account.
 
 ## Verification performed locally
 
+Run `npm ci` and `npm run test:billing` for the repeatable regression suite.
+It runs the real billing migration and settlement functions in an isolated
+PostgreSQL engine. It requires no Stripe credentials or network connection.
+The suite checks currency rounding, settlement retries, transaction rollback,
+renewal deduplication, event ordering, and database access permissions.
+
 The app's real API routes and account payment button were exercised with
 simulated Stripe/auth responses and a local PostgreSQL engine. Checks covered
 ownership, server-controlled amounts, concurrent clicks, signature rejection,
