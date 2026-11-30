@@ -1,5 +1,7 @@
 'use client'
 
+import BillingButton from '@/components/billing/BillingButton'
+import { CARE_PLANS, type CarePlan, type CareInterval } from '@/lib/care-plans'
 import Link from 'next/link'
 import Image from 'next/image'
 import { useCallback, useEffect, useState } from 'react'
@@ -25,6 +27,8 @@ type Convo = { id: string; status: string; summary: string | null; created_at: s
 type Msg = { conversation_id: string; role: string; content: string; created_at: string }
 type Payment = { id: string; lead_id: string; description: string; amount: number; status: string; created_at: string }
 type Agreement = { id: string; lead_id: string; scope: string; price: number; content: string; status: string; created_at: string; accepted_at: string | null }
+type CareSubscription = { id: string; plan: CarePlan; interval: CareInterval; status: string; stripe_customer_id: string | null; current_period_end: string | null; cancel_at_period_end: boolean }
+
 type Invoice = { id: string; invoice_no: number | null; lead_id: string | null; items: { description: string; amount: number }[]; total: number; currency: string | null; status: string; notes: string | null; due_date: string | null; created_at: string; paid_at: string | null }
 
 const GOLD = '#c9a84c'
@@ -37,14 +41,16 @@ export default function AccountPage() {
   const supabase = getSupabaseBrowser()
   const [loading, setLoading] = useState(true)
   const [session, setSession] = useState<Session | null>(null)
-  const [data, setData] = useState<{ leads: Lead[]; conversations: Convo[]; messages: Msg[]; payments?: Payment[]; agreements?: Agreement[]; invoices?: Invoice[] } | null>(null)
+  const [data, setData] = useState<{ leads: Lead[]; conversations: Convo[]; messages: Msg[]; payments?: Payment[]; agreements?: Agreement[]; invoices?: Invoice[]; billingEnabled?: boolean; subscriptions?: CareSubscription[] } | null>(null)
   const [signing, setSigning] = useState<string | null>(null)
+  const [billingNotice, setBillingNotice] = useState('')
   const [authError, setAuthError] = useState<string | null>(null)
 
   const load = useCallback(async (token: string) => {
     try {
       const res = await fetch('/api/account', { headers: { Authorization: `Bearer ${token}` } })
       if (res.ok) setData(await res.json())
+      else setBillingNotice('Could not refresh your account. Please try again shortly.')
     } catch { /* ignore */ }
   }, [])
 
@@ -67,6 +73,8 @@ export default function AccountPage() {
     async function init() {
       const url = new URL(window.location.href)
       const code = url.searchParams.get('code')
+      if (url.searchParams.get('checkout') === 'success') setBillingNotice('Payment submitted. Confirmation can take a moment. Refresh to check its status.')
+      if (url.searchParams.get('checkout') === 'canceled') setBillingNotice('Checkout canceled. You can return to any unpaid item below.')
       if (code) {
         await supabase.auth.exchangeCodeForSession(code).catch(() => {})
         window.history.replaceState({}, '', '/account')
@@ -147,6 +155,22 @@ export default function AccountPage() {
           </div>
         ) : (
           <div className="space-y-10">
+            {billingNotice && <p role="status" className="rounded-xl border border-white/10 p-4 text-sm text-gray-300">{billingNotice}</p>}
+            {(data?.subscriptions ?? []).length > 0 && (
+              <Section title="Your care plan" count={data?.subscriptions?.length || 0}>
+                {(data?.subscriptions ?? []).map(care => (
+                  <div key={care.id} className="mb-4 rounded-2xl border border-white/10 bg-[#141414] p-5">
+                    <h3 className="font-semibold">{CARE_PLANS[care.plan].name} care</h3>
+                    <p className="my-2 text-sm text-gray-300">${CARE_PLANS[care.plan][care.interval] / 100}/{care.interval} · {care.status}</p>
+                    {care.cancel_at_period_end
+                      ? <p className="mb-3 text-sm text-gray-400">Ends {care.current_period_end ? new Date(care.current_period_end).toLocaleDateString() : 'after the current billing period'}.</p>
+                      : !['canceled', 'incomplete_expired'].includes(care.status) && <p className="mb-3 text-sm text-gray-400">Automatically renews each {care.interval}. Manage your plan below to cancel future renewals.</p>}
+                    {data?.billingEnabled && ['pending', 'incomplete'].includes(care.status) && <BillingButton token={session.access_token} kind="care" id={care.id}>Start {CARE_PLANS[care.plan].name} care</BillingButton>}
+                    {data?.billingEnabled && care.stripe_customer_id && <div className="mt-2"><BillingButton token={session.access_token} kind="portal" id={care.id}>Manage billing</BillingButton></div>}
+                  </div>
+                ))}
+              </Section>
+            )}
             {/* Inquiries */}
             <Section title="Your Inquiries" count={leads.length}>
               <div className="space-y-4">
@@ -229,7 +253,10 @@ export default function AccountPage() {
                         ))}
                       </div>
                       <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-                        {inv.status !== 'paid' && inv.status !== 'void' && PAYPAL_HANDLE && (
+                        {inv.status === 'sent' && data?.billingEnabled && (
+                          <BillingButton token={session.access_token} kind="invoice" id={inv.id}>Pay ${Number(inv.total).toLocaleString()} with Stripe</BillingButton>
+                        )}
+                        {inv.status !== 'paid' && inv.status !== 'void' && !data?.billingEnabled && PAYPAL_HANDLE && (
                           <a href={`https://paypal.me/${PAYPAL_HANDLE}/${inv.total}`} target="_blank" rel="noreferrer" className="sheen flex-1 rounded-xl bg-gradient-to-r from-[#c9a84c] to-[#f5d485] py-3 text-center text-sm font-semibold text-black transition hover:brightness-105">
                             Pay ${Number(inv.total).toLocaleString()}
                           </a>
@@ -258,6 +285,8 @@ export default function AccountPage() {
                           <span className="rounded-full bg-[#1a2a1a] px-3 py-1 text-xs font-semibold text-green-400">✓ Paid</span>
                         ) : p.status === 'canceled' ? (
                           <span className="rounded-full bg-[#2a1414] px-3 py-1 text-xs font-semibold text-red-400">Canceled</span>
+                        ) : data?.billingEnabled ? (
+                          <BillingButton token={session.access_token} kind="payment" id={p.id}>Pay with Stripe</BillingButton>
                         ) : PAYPAL_HANDLE ? (
                           <a
                             href={`https://paypal.me/${PAYPAL_HANDLE}/${p.amount}`}

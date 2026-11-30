@@ -39,7 +39,7 @@ export async function POST(req: NextRequest) {
 
   const { data, error } = await supabase
     .from('payments')
-    .insert({ lead_id, description, amount, status: 'pending', method: 'paypal' })
+    .insert({ lead_id, description, amount, status: 'pending', method: process.env.STRIPE_SECRET_KEY ? 'stripe' : 'paypal' })
     .select('*')
     .single()
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
